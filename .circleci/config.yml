@@ -1,92 +1,102 @@
 version: 2.1
 
-orbs:
-  toolkit: https://raw.githubusercontent.com/circleci-functions/toolkit/refs/heads/main/orbs/toolkit.yml
+# Throwaway experiment, not for merge. Copies the shape of a typical Terraform
+# jobs (hashicorp/terraform image, no bash, circleci/terraform orb steps) and
+# checks which way of using a CircleCI V3 OIDC token keeps AWS credentials
+# working through an apply that runs longer than the 1-hour token and session.
 
-parameters:
-  prerelease:
-    type: boolean
-    default: false
-    description: >-
-      Publish this branch as a pre-release instead of running the full suite
-      (see RELEASE.md). Set it when triggering a pipeline from the UI.
+orbs:
+  terraform: circleci/terraform@3.7.0
 
 executors:
-  go:
+  terraform:
     docker:
-      - image: cimg/go:1.26
+      - image: hashicorp/terraform:1.17.2
+    resource_class: medium
+    environment:
+      AWS_DEFAULT_REGION: us-east-1
+
+commands:
+  long-apply:
+    steps:
+      - terraform/init:
+          path: experiment/tf
+      - terraform/apply:
+          path: experiment/tf
+          timeout: 30m
+      - run:
+          name: Report
+          when: always
+          command: sh experiment/report.sh
+
+  token-file-config:
+    steps:
+      - run:
+          name: Write a web identity profile
+          command: |
+            mkdir -p ~/.aws
+            cat > ~/.aws/config \<<EOF
+            [default]
+            role_arn = ${FUNCTIONS_PRERELEASE_ROLE_ARN}
+            web_identity_token_file = /tmp/oidc-exp/token
+            role_session_name = oidc-exp-${CIRCLE_BUILD_NUM}
+            region = us-east-1
+            EOF
 
 jobs:
-  test:
-    executor: go
+  # The SDK runs a helper each time credentials expire; the helper mints a new token.
+  credential-process:
+    executor: terraform
     steps:
       - checkout
-      - restore_cache:
-          keys:
-            - setup-aws-go-{{ checksum "go.sum" }}-
-            - setup-aws-go-
-      - run: task lint
-      - run: task test
-      - save_cache:
-          key: setup-aws-go-{{ checksum "go.sum" }}-{{ epoch }}
-          paths:
-            - ~/.cache/go-build
-            - ~/go/pkg/mod
+      - run:
+          name: Set up AWS with credential_process
+          command: |
+            apk add --no-cache aws-cli > /dev/null
+            mkdir -p /tmp/oidc-exp ~/.aws
+            install -m 0755 experiment/cred-helper.sh /usr/local/bin/oidc-cred-helper
+            cat > ~/.aws/config \<<EOF
+            [default]
+            credential_process = /usr/local/bin/oidc-cred-helper ${FUNCTIONS_PRERELEASE_ROLE_ARN}
+            region = us-east-1
+            EOF
+      - long-apply
 
-  # Cross-compiles setup-aws into ./dist and persists it to the workspace.
-  build:
-    executor: go
+  # A detached loop started in one step rewrites the token file for later steps.
+  token-file-refresher:
+    executor: terraform
     steps:
       - checkout
-      - restore_cache:
-          keys:
-            - setup-aws-go-{{ checksum "go.sum" }}-
-            - setup-aws-go-
-      - run: task dry-run
-      - persist_to_workspace:
-          root: .
-          paths:
-            - dist
+      - run:
+          name: Start the token refresher
+          command: |
+            mkdir -p /tmp/oidc-exp
+            setsid sh experiment/refresher.sh 300 < /dev/null > /dev/null 2>&1 &
+            while [ ! -s /tmp/oidc-exp/token ]; do sleep 1; done
+            cp /tmp/oidc-exp/token /tmp/oidc-exp/token.first
+      - token-file-config
+      - long-apply
+
+  # Control: the token is minted once, at the start of the job.
+  token-file-once:
+    executor: terraform
+    steps:
+      - checkout
+      - run:
+          name: Mint the token once
+          command: |
+            mkdir -p /tmp/oidc-exp
+            circleci run oidc get --v3 --claims '{"aud":"sts.amazonaws.com"}' > /tmp/oidc-exp/token
+            cp /tmp/oidc-exp/token /tmp/oidc-exp/token.first
+      - token-file-config
+      - long-apply
 
 workflows:
-  test-publish:
-    when:
-      not: << pipeline.parameters.prerelease >>
+  oidc-refresh-experiment:
     jobs:
-      - test
-      - build
-      - toolkit/release-pr:
-          name: release-pr
-          executor: go
-          cache-prefix: setup-aws-go
-          # One at a time, so two pushes can't race to rewrite release/next.
-          serial-group: << pipeline.project.slug >>/release-pr
-          requires: &release-requires [test, build]
-          context: [github-release]
-          filters:
-            branches:
-              only: main
-      - toolkit/publish:
-          name: publish
-          executor: go
-          cache-prefix: setup-aws-go
-          serial-group: << pipeline.project.slug >>/publish
-          requires: *release-requires
-          context: [functions-publisher, github-release]
-          filters:
-            branches:
-              only: main
-
-  # Triggered by hand, so it skips the smoke jobs: the pre-release is what gets
-  # tested. Only maintainers can publish one.
-  prerelease:
-    when: << pipeline.parameters.prerelease >>
-    jobs:
-      - test
-      - build
-      - toolkit/publish-prerelease:
-          name: publish-prerelease
-          executor: go
-          cache-prefix: setup-aws-go
-          requires: [test, build]
-          context: [functions-prerelease]
+      - credential-process:
+          context: functions-prerelease
+      - token-file-refresher:
+          context: functions-prerelease
+      - token-file-once:
+          context: functions-prerelease
