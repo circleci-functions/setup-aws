@@ -3,12 +3,14 @@ package awsoidc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 )
@@ -18,6 +20,11 @@ type Credentials struct {
 	AccessKeyID     string
 	SecretAccessKey string
 	SessionToken    string
+	// Expiration is when the credentials stop working.
+	Expiration time.Time
+	// AssumedRoleARN names the session, e.g.
+	// arn:aws:sts::123456789012:assumed-role/Deploy/build.
+	AssumedRoleARN string
 }
 
 // AssumeRoleOptions controls the STS AssumeRoleWithWebIdentity call.
@@ -27,6 +34,12 @@ type AssumeRoleOptions struct {
 	WebIdentityToken string
 	DurationSeconds  int32
 	Region           string
+	// IgnoreSharedConfig leaves ~/.aws/config, ~/.aws/credentials and the
+	// AWS_* environment unread, for when they point at a profile that runs
+	// this code to get credentials.
+	IgnoreSharedConfig bool
+	// Endpoint overrides the STS endpoint. Used by tests.
+	Endpoint string
 }
 
 // SanitizeSessionName replaces any character not in the ASCII set
@@ -52,11 +65,27 @@ func isAllowedSessionRune(r rune) bool {
 		strings.ContainsRune("=,.@_-", r)
 }
 
+// TokenOptions selects the CircleCI OIDC token GetOIDCToken mints.
+type TokenOptions struct {
+	// Audience is the token's aud claim.
+	Audience string
+	// V3 mints a V3 token, whose sub claim names the checkout and config
+	// sources, instead of a V2 one.
+	V3 bool
+}
+
 // GetOIDCToken mints a CircleCI OIDC token via `circleci run oidc get`.
 // It retries up to 3 times with a 1-second delay between attempts, unless the
 // circleci CLI is missing, which retrying can't fix.
-func GetOIDCToken(ctx context.Context, orgID string) (string, error) {
-	claims := fmt.Sprintf(`{"aud":%q}`, orgID)
+func GetOIDCToken(ctx context.Context, opts TokenOptions) (string, error) {
+	claims, err := json.Marshal(map[string]string{"aud": opts.Audience})
+	if err != nil {
+		return "", err
+	}
+	args := []string{"run", "oidc", "get", "--claims", string(claims)}
+	if opts.V3 {
+		args = append(args, "--v3")
+	}
 	var lastErr error
 	for i := range 3 {
 		if i > 0 {
@@ -66,7 +95,7 @@ func GetOIDCToken(ctx context.Context, orgID string) (string, error) {
 			case <-time.After(time.Second):
 			}
 		}
-		out, err := exec.CommandContext(ctx, "circleci", "run", "oidc", "get", "--claims", claims).Output() //nolint:gosec
+		out, err := exec.CommandContext(ctx, "circleci", args...).Output() //nolint:gosec
 		if errors.Is(err, exec.ErrNotFound) {
 			return "", fmt.Errorf("get OIDC token: the circleci CLI is needed to mint the token and isn't on PATH: %w", err)
 		}
@@ -102,11 +131,28 @@ type stsClient interface {
 
 // AssumeRole calls STS AssumeRoleWithWebIdentity and returns temporary credentials.
 func AssumeRole(ctx context.Context, opts AssumeRoleOptions) (Credentials, error) {
-	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(opts.Region))
+	// AssumeRoleWithWebIdentity is unsigned, so no credentials are looked
+	// for: one could be a profile whose credential_process runs setup-aws.
+	if opts.IgnoreSharedConfig {
+		client := sts.New(sts.Options{ //nolint:exhaustruct
+			Region:       opts.Region,
+			Credentials:  aws.AnonymousCredentials{},
+			BaseEndpoint: nilIfEmpty(opts.Endpoint),
+		})
+		return assumeRole(ctx, client, opts)
+	}
+	cfg, err := awsconfig.LoadDefaultConfig(ctx,
+		awsconfig.WithRegion(opts.Region),
+		awsconfig.WithCredentialsProvider(aws.AnonymousCredentials{}),
+	)
 	if err != nil {
 		return Credentials{}, fmt.Errorf("load AWS config: %w", err)
 	}
-	return assumeRole(ctx, sts.NewFromConfig(cfg), opts)
+	return assumeRole(ctx, sts.NewFromConfig(cfg, func(o *sts.Options) {
+		if opts.Endpoint != "" {
+			o.BaseEndpoint = &opts.Endpoint
+		}
+	}), opts)
 }
 
 func assumeRole(ctx context.Context, client stsClient, opts AssumeRoleOptions) (Credentials, error) {
@@ -124,11 +170,25 @@ func assumeRole(ctx context.Context, client stsClient, opts AssumeRoleOptions) (
 	if creds == nil {
 		return Credentials{}, fmt.Errorf("STS returned empty credentials")
 	}
-	return Credentials{
+	out := Credentials{
 		AccessKeyID:     toString(creds.AccessKeyId),
 		SecretAccessKey: toString(creds.SecretAccessKey),
 		SessionToken:    toString(creds.SessionToken),
-	}, nil
+	}
+	if creds.Expiration != nil {
+		out.Expiration = *creds.Expiration
+	}
+	if resp.AssumedRoleUser != nil {
+		out.AssumedRoleARN = toString(resp.AssumedRoleUser.Arn)
+	}
+	return out, nil
+}
+
+func nilIfEmpty(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
 }
 
 func toString(s *string) string {

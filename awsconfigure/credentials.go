@@ -43,13 +43,19 @@ func writeCredentials(profile string, creds []setting) error {
 // credentialsFile returns the shared credentials file the AWS CLI reads:
 // $AWS_SHARED_CREDENTIALS_FILE if set, otherwise ~/.aws/credentials.
 func credentialsFile() (string, error) {
+	return awsFile("AWS_SHARED_CREDENTIALS_FILE", "credentials")
+}
+
+// awsFile returns the file named by the env var envVar, with a leading ~/
+// expanded, or ~/.aws/name when it's unset.
+func awsFile(envVar, name string) (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("find home directory: %w", err)
 	}
-	path := os.Getenv("AWS_SHARED_CREDENTIALS_FILE")
+	path := os.Getenv(envVar)
 	if path == "" {
-		return filepath.Join(home, ".aws", "credentials"), nil
+		return filepath.Join(home, ".aws", name), nil
 	}
 	if rest, ok := strings.CutPrefix(path, "~/"); ok {
 		return filepath.Join(home, rest), nil

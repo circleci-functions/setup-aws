@@ -39,15 +39,43 @@ func TestGetOIDCToken_Success(t *testing.T) {
 	stubDir := writeStubCircleCI(t, "eyJhbGciOiJSUzI1NiJ9.test.token")
 	t.Setenv("PATH", stubDir+":"+os.Getenv("PATH"))
 
-	token, err := GetOIDCToken(context.Background(), "org-uuid-123")
+	token, err := GetOIDCToken(context.Background(), TokenOptions{Audience: "org-uuid-123"})
 	assert.NilError(t, err)
 	assert.Equal(t, token, "eyJhbGciOiJSUzI1NiJ9.test.token")
+}
+
+func TestGetOIDCToken_Args(t *testing.T) {
+	tests := []struct {
+		name string
+		opts TokenOptions
+		want string
+	}{
+		{"v2 with the org ID", TokenOptions{Audience: "org-uuid-123"}, `run oidc get --claims {"aud":"org-uuid-123"}`},
+		{"v3 with an audience", TokenOptions{Audience: "sts.amazonaws.com", V3: true}, `run oidc get --claims {"aud":"sts.amazonaws.com"} --v3`},
+		{"quotes in the audience", TokenOptions{Audience: `a"b`}, `run oidc get --claims {"aud":"a\"b"}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			record := filepath.Join(t.TempDir(), "args")
+			script := fmt.Sprintf("#!/bin/sh\necho \"$@\" > %s\necho token\n", record)
+			assert.NilError(t, os.WriteFile(filepath.Join(dir, "circleci"), []byte(script), 0750))
+			t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+
+			token, err := GetOIDCToken(context.Background(), tt.opts)
+			assert.NilError(t, err)
+			assert.Equal(t, token, "token")
+			got, err := os.ReadFile(record)
+			assert.NilError(t, err)
+			assert.Equal(t, strings.TrimSpace(string(got)), tt.want)
+		})
+	}
 }
 
 func TestGetOIDCToken_MissingBinary(t *testing.T) {
 	t.Setenv("PATH", t.TempDir()) // empty dir — circleci not found
 	start := time.Now()
-	_, err := GetOIDCToken(context.Background(), "org-uuid-123")
+	_, err := GetOIDCToken(context.Background(), TokenOptions{Audience: "org-uuid-123"})
 	assert.ErrorContains(t, err, "the circleci CLI is needed to mint the token and isn't on PATH")
 	assert.Assert(t, time.Since(start) < time.Second, "a missing CLI should not be retried")
 }
@@ -58,7 +86,7 @@ func TestGetOIDCToken_IncludesStderr(t *testing.T) {
 	assert.NilError(t, os.WriteFile(filepath.Join(dir, "circleci"), []byte(script), 0750))
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 
-	_, err := GetOIDCToken(context.Background(), "org-uuid-123")
+	_, err := GetOIDCToken(context.Background(), TokenOptions{Audience: "org-uuid-123"})
 	assert.Error(t, err, "get OIDC token after 3 attempts: exit status 1: Error: OIDC tokens are only available inside a job")
 }
 
@@ -81,6 +109,8 @@ func TestAssumeRole_Success(t *testing.T) {
 	assert.Equal(t, creds.AccessKeyID, keyID)
 	assert.Equal(t, creds.SecretAccessKey, secret)
 	assert.Equal(t, creds.SessionToken, token)
+	assert.Equal(t, creds.Expiration, fakeExpiration)
+	assert.Equal(t, creds.AssumedRoleARN, "arn:aws:sts::123:assumed-role/MyRole/test-session")
 }
 
 func TestAssumeRole_PropagatesError(t *testing.T) {
@@ -93,6 +123,8 @@ func TestAssumeRole_PropagatesError(t *testing.T) {
 	assert.ErrorContains(t, err, "STS unavailable")
 }
 
+var fakeExpiration = time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+
 // fakeSTSClient satisfies the stsClient interface for tests.
 type fakeSTSClient struct {
 	keyID, secret, token string
@@ -103,12 +135,15 @@ func (f *fakeSTSClient) AssumeRoleWithWebIdentity(_ context.Context, _ *sts.Assu
 	if f.err != nil {
 		return nil, f.err
 	}
+	arn := "arn:aws:sts::123:assumed-role/MyRole/test-session"
 	return &sts.AssumeRoleWithWebIdentityOutput{
 		Credentials: &stypes.Credentials{ //nolint:exhaustruct
 			AccessKeyId:     &f.keyID,
 			SecretAccessKey: &f.secret,
 			SessionToken:    &f.token,
+			Expiration:      &fakeExpiration,
 		},
+		AssumedRoleUser: &stypes.AssumedRoleUser{Arn: &arn}, //nolint:exhaustruct
 	}, nil
 }
 
