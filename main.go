@@ -1,7 +1,9 @@
 // Command setup-aws installs the AWS CLI v2 and, when --configure-credentials
 // is set, configures AWS credentials (static access key or OIDC-based role
 // assumption) in ~/.aws/credentials and ~/.aws/config, exporting environment
-// variables to $BASH_ENV.
+// variables to $BASH_ENV. With --refresh-credentials it instead writes a
+// profile whose credential_process runs setup-aws again whenever the AWS SDK
+// needs new credentials.
 //
 // Supported platforms: linux, linux/alpine, darwin.
 package main
@@ -27,6 +29,7 @@ import (
 
 type cli struct {
 	// install options
+	Install           bool   `name:"install" help:"Install the AWS CLI. Pass --install=false when only credentials are needed, e.g. for Terraform; other modes than --refresh-credentials still run aws configure set when --region is set." default:"true" negatable:""`
 	Version           string `help:"AWS CLI version to install (e.g. 2.13.0, latest)." default:"latest" example:"2.13.0"`
 	OverrideInstalled bool   `name:"override-installed" help:"Force reinstall even if already installed."`
 	EnableAWSPager    bool   `name:"enable-aws-pager" help:"Leave the AWS CLI output pager on instead of disabling it for later steps."`
@@ -53,6 +56,17 @@ type cli struct {
 	RoleSessionName string `name:"role-session-name" help:"Session name for the assumed role." env:"CIRCLE_JOB"`
 	SessionDuration int    `name:"session-duration" help:"Session duration in seconds." default:"3600"`
 	SetAWSEnvVars   bool   `name:"set-aws-env-vars" help:"Export assumed-role credentials to $BASH_ENV." default:"true"`
+	TokenVersion    string `name:"oidc-token-version" help:"Version of the CircleCI OIDC token to exchange for the role: v2, or v3, whose sub claim names the checkout and config sources." enum:"v2,v3" default:"v2"`
+	Audience        string `name:"audience" help:"Audience (aud claim) of the CircleCI OIDC token. Defaults to $CIRCLE_ORGANIZATION_ID; AWS recommends sts.amazonaws.com."`
+
+	// RefreshCredentials writes a credential_process profile instead of
+	// exporting one set of credentials.
+	RefreshCredentials bool `name:"refresh-credentials" help:"Rather than exporting credentials that expire with the session, write a profile whose credential_process runs setup-aws to mint a new OIDC token and assume --role-arn whenever the AWS SDK needs credentials, so jobs longer than the session keep working. Works in any shell. Implies --configure-credentials."`
+	// PrintCredentials is what that profile runs: mint, assume, and print
+	// the credentials as credential_process JSON.
+	PrintCredentials bool `name:"print-credentials" hidden:""`
+	// STSEndpoint overrides the STS endpoint, for tests.
+	STSEndpoint string `name:"sts-endpoint" hidden:""`
 
 	// Profile-based role assumption (used when --configure-credentials is set).
 	// Setting --source-profile selects this mode: rather than assuming the role
@@ -64,9 +78,21 @@ type cli struct {
 // Validate checks flag combinations. Kong runs it before Run, so a bad
 // combination fails before anything is installed or written.
 func (c *cli) Validate(kctx *kong.Context) error {
+	if c.PrintCredentials {
+		return c.validateRefresh()
+	}
+	if c.RefreshCredentials {
+		c.ConfigureCredentials = true
+	}
 	c.warnIgnoredFlags(passedFlags(kctx))
 	if !c.ConfigureCredentials {
 		return nil
+	}
+	if c.RefreshCredentials {
+		if c.SourceProfile != "" {
+			return fmt.Errorf("--refresh-credentials and --source-profile can't be used together")
+		}
+		return c.validateRefresh()
 	}
 	if c.SourceProfile != "" {
 		if c.RoleARN == "" {
@@ -101,6 +127,26 @@ func (c *cli) validateStaticKeys() error {
 }
 
 func (c *cli) Run(ctx context.Context) error {
+	if c.PrintCredentials {
+		return c.printCredentials(ctx, os.Stdout)
+	}
+	if c.Install {
+		if err := c.install(ctx); err != nil {
+			return err
+		}
+	}
+
+	if !c.ConfigureCredentials {
+		return nil
+	}
+	if c.RefreshCredentials {
+		return c.setupRefreshingCredentials(ctx)
+	}
+	return c.configureCredentials(ctx)
+}
+
+// install installs the AWS CLI and turns its pager off for later steps.
+func (c *cli) install(ctx context.Context) error {
 	if err := awsinstall.Ensure(ctx, awsinstall.EnsureOptions{
 		Version:           c.Version,
 		OverrideInstalled: c.OverrideInstalled,
@@ -117,11 +163,7 @@ func (c *cli) Run(ctx context.Context) error {
 			return fmt.Errorf("disable aws pager: %w", err)
 		}
 	}
-
-	if !c.ConfigureCredentials {
-		return nil
-	}
-	return c.configureCredentials(ctx)
+	return nil
 }
 
 func (c *cli) configureCredentials(ctx context.Context) error {
@@ -168,11 +210,11 @@ func (c *cli) configureCredentials(ctx context.Context) error {
 }
 
 func (c *cli) assumeRole(ctx context.Context) (awsoidc.Credentials, error) {
-	orgID := os.Getenv("CIRCLE_ORGANIZATION_ID")
-	if orgID == "" {
-		return awsoidc.Credentials{}, fmt.Errorf("--role-arn needs $CIRCLE_ORGANIZATION_ID, the audience of the CircleCI OIDC token, and it is empty")
+	audience, err := c.audience()
+	if err != nil {
+		return awsoidc.Credentials{}, err
 	}
-	token, err := awsoidc.GetOIDCToken(ctx, orgID)
+	token, err := awsoidc.GetOIDCToken(ctx, awsoidc.TokenOptions{Audience: audience, V3: c.TokenVersion == "v3"})
 	if err != nil {
 		return awsoidc.Credentials{}, err
 	}
@@ -184,7 +226,23 @@ func (c *cli) assumeRole(ctx context.Context) (awsoidc.Credentials, error) {
 		WebIdentityToken: token,
 		DurationSeconds:  int32(c.SessionDuration), //nolint:gosec
 		Region:           c.Region,
+		// The profile --refresh-credentials writes runs this again, so it
+		// must not read that profile.
+		IgnoreSharedConfig: c.RefreshCredentials || c.PrintCredentials,
+		Endpoint:           c.STSEndpoint,
 	})
+}
+
+// audience is the aud claim to request: --audience, or the organization ID.
+func (c *cli) audience() (string, error) {
+	if c.Audience != "" {
+		return c.Audience, nil
+	}
+	orgID := os.Getenv("CIRCLE_ORGANIZATION_ID")
+	if orgID == "" {
+		return "", fmt.Errorf("--role-arn needs $CIRCLE_ORGANIZATION_ID, the audience of the CircleCI OIDC token, and it is empty (or pass --audience)")
+	}
+	return orgID, nil
 }
 
 // exportCredsToEnv writes temporary AWS credentials to $BASH_ENV so subsequent
@@ -290,13 +348,22 @@ var credentialFlags = []string{
 	"profile-name", "aws-access-key-id", "aws-secret-access-key", "region",
 	"configure-default-region", "configure-profile-region", "role-arn",
 	"role-session-name", "session-duration", "set-aws-env-vars", "source-profile",
+	"oidc-token-version", "audience",
 }
 
 // sourceProfileIgnoredFlags are the credential flags that --source-profile
 // makes no-ops, since it only writes role_arn, source_profile and region.
 var sourceProfileIgnoredFlags = []string{
 	"aws-access-key-id", "aws-secret-access-key", "role-session-name",
-	"session-duration", "set-aws-env-vars",
+	"session-duration", "set-aws-env-vars", "oidc-token-version", "audience",
+}
+
+// refreshIgnoredFlags are the credential flags --refresh-credentials makes
+// no-ops: it writes no keys or env vars, and sets the region on the profile it
+// writes only.
+var refreshIgnoredFlags = []string{
+	"aws-access-key-id", "aws-secret-access-key", "set-aws-env-vars",
+	"configure-default-region", "configure-profile-region",
 }
 
 // warnIgnoredFlags warns about flags the user passed that this combination
@@ -309,6 +376,8 @@ func (c *cli) warnIgnoredFlags(passed map[string]bool) {
 	switch {
 	case !c.ConfigureCredentials:
 		ignored, reason = filterPassed(credentialFlags, passed), "without --configure-credentials"
+	case c.RefreshCredentials:
+		ignored, reason = filterPassed(refreshIgnoredFlags, passed), "with --refresh-credentials, which only writes credential_process and region to the profile"
 	case c.SourceProfile != "":
 		ignored, reason = filterPassed(sourceProfileIgnoredFlags, passed), "with --source-profile, which only writes role_arn, source_profile and region"
 	}

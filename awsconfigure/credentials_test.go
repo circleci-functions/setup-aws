@@ -47,3 +47,29 @@ func TestSetINI(t *testing.T) {
 		})
 	}
 }
+
+func TestUnsetINI(t *testing.T) {
+	keys := []string{"aws_access_key_id", "role_arn"}
+	tests := []struct {
+		name, content, section, want string
+	}{
+		{"empty file", "", "default", ""},
+		{
+			name:    "removes keys in the section only",
+			content: "[default]\naws_access_key_id = A\nregion = us-east-1\nrole_arn=r\n\n[other]\naws_access_key_id = B\n",
+			section: "default",
+			want:    "[default]\nregion = us-east-1\n\n[other]\naws_access_key_id = B\n",
+		},
+		{
+			name:    "missing section",
+			content: "[other]\nrole_arn = r\n",
+			section: "profile deploy",
+			want:    "[other]\nrole_arn = r\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, unsetINI(tt.content, tt.section, keys), tt.want)
+		})
+	}
+}

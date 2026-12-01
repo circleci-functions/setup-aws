@@ -72,7 +72,8 @@ Without it, setup-aws only installs the CLI.
 The access key, secret and session token are written straight to
 `~/.aws/credentials` (or `$AWS_SHARED_CREDENTIALS_FILE`) at mode 0600, so they
 never appear on a command line. Region and role settings go through
-`aws configure set`.
+`aws configure set`, except with `--refresh-credentials`, which writes
+`~/.aws/config` itself.
 
 ### Static access keys
 
@@ -117,10 +118,61 @@ token with the `circleci` CLI, which every job has, and uses
 
 `--role-session-name` defaults to `$CIRCLE_JOB`.
 
+To mint a V3 token, whose `sub` claim names the checkout and config sources,
+pass `--oidc-token-version=v3`. `--audience` sets the token's `aud` claim
+(default `$CIRCLE_ORGANIZATION_ID`); AWS recommends `sts.amazonaws.com`. The
+role's trust policy has to accept both.
+
 The exported credentials are plain text in `$BASH_ENV`, which setup-aws keeps
 at mode 0600. CircleCI only masks project and context secrets, not values
 minted during the job, so a later `env` or `set -x` prints them. Pass
 `--set-aws-env-vars=false` if later steps only need `~/.aws/credentials`.
+
+### Credentials that refresh, for long jobs and any shell
+
+The credentials above expire with the session, an hour by default, and reach
+later steps through `$BASH_ENV`, which only bash reads. For a job that runs
+longer, or an image without bash such as `hashicorp/terraform`, set
+`--refresh-credentials`:
+
+```yaml
+functions:
+  setup-aws: github.com/circleci-functions/setup-aws@<version>
+
+jobs:
+  terraform:
+    docker:
+      - image: hashicorp/terraform:1.17.2
+    steps:
+      - checkout
+      - setup-aws:
+          with:
+            install: false
+            refresh-credentials: true
+            role-arn: arn:aws:iam::123456789012:role/Terraform
+            region: us-east-1
+            oidc-token-version: v3
+            audience: sts.amazonaws.com
+      - run: terraform init && terraform apply -auto-approve
+```
+
+setup-aws assumes the role once, so a role or trust policy that doesn't work
+fails this step, then writes a profile to `~/.aws/config` (or
+`$AWS_CONFIG_FILE`) whose
+[`credential_process`](https://docs.aws.amazon.com/sdkref/latest/guide/feature-process-credentials.html)
+runs a copy of setup-aws kept in `~/.aws/circleci`. Whenever the credentials
+it returned expire, the AWS SDK or CLI runs it again, and it mints a new OIDC
+token and assumes the role again. Nothing goes to `$BASH_ENV`, so it works in
+any shell, and Terraform, the AWS CLI and the AWS SDKs read the profile
+themselves.
+
+`--refresh-credentials` implies `--configure-credentials` and needs
+`--role-arn` and `--region`. `install: false` skips the AWS CLI when only
+credentials are needed. Other credential settings already in that profile,
+such as keys from an earlier step, are removed, since the SDKs would use them
+first. `$AWS_ACCESS_KEY_ID` and `$AWS_WEB_IDENTITY_TOKEN_FILE` also come ahead
+of the profile, so setup-aws warns if they're set. For a profile other than
+`default`, set `AWS_PROFILE` in later steps. Not yet supported on Windows.
 
 ### Profile-based role assumption
 
@@ -147,6 +199,7 @@ keys.
 
 | Flag | Default | Description |
 |------|---------|-------------|
+| `--install` | true | Install the AWS CLI. `false` skips it, e.g. when only credentials are needed |
 | `--version` | `latest` | AWS CLI version to install (e.g. `2.13.0`, `latest`) |
 | `--override-installed` | false | Force reinstall even if already installed |
 | `--enable-aws-pager` | false | Leave the AWS CLI output pager on instead of disabling it |
@@ -164,6 +217,9 @@ keys.
 | `--role-session-name` | `$CIRCLE_JOB` | Session name for the assumed role |
 | `--session-duration` | `3600` | Session duration in seconds |
 | `--set-aws-env-vars` | true | Export assumed-role credentials to `$BASH_ENV` |
+| `--oidc-token-version` | `v2` | CircleCI OIDC token to exchange for the role: `v2` or `v3` |
+| `--audience` | `$CIRCLE_ORGANIZATION_ID` | `aud` claim of the CircleCI OIDC token |
+| `--refresh-credentials` | false | Write a `credential_process` profile that gets new credentials whenever they expire, instead of exporting them. Implies `--configure-credentials` |
 | `--source-profile` | (empty) | Source profile for `--role-arn`; writes `role_arn`/`source_profile`/`region` instead of assuming via OIDC |
 
 Credential flags apply only when `--configure-credentials` is set. setup-aws
