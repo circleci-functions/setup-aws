@@ -1,6 +1,7 @@
 version: 2.1
 
-# Throwaway experiment, not for merge. Copies the shape of a typical Terraform
+# Throwaway experiment, not for merge. Quick variant: credentials reported
+# as expiring after 2 minutes, refresher every minute, 7-minute apply. Copies the shape of a typical Terraform
 # jobs (hashicorp/terraform image, no bash, circleci/terraform orb steps) and
 # checks which way of using a CircleCI V3 OIDC token keeps AWS credentials
 # working through an apply that runs longer than the 1-hour token and session.
@@ -24,6 +25,7 @@ commands:
       - terraform/apply:
           path: experiment/tf
           timeout: 30m
+          var: wait=7m
       - run:
           name: Report
           when: always
@@ -57,7 +59,7 @@ jobs:
             install -m 0755 experiment/cred-helper.sh /usr/local/bin/oidc-cred-helper
             cat > ~/.aws/config \<<EOF
             [default]
-            credential_process = /usr/local/bin/oidc-cred-helper ${FUNCTIONS_PRERELEASE_ROLE_ARN}
+            credential_process = /usr/local/bin/oidc-cred-helper ${FUNCTIONS_PRERELEASE_ROLE_ARN} 120
             region = us-east-1
             EOF
       - long-apply
@@ -71,22 +73,8 @@ jobs:
           name: Start the token refresher
           command: |
             mkdir -p /tmp/oidc-exp
-            setsid sh experiment/refresher.sh 300 < /dev/null > /dev/null 2>&1 &
+            setsid sh experiment/refresher.sh 60 < /dev/null > /dev/null 2>&1 &
             while [ ! -s /tmp/oidc-exp/token ]; do sleep 1; done
-            cp /tmp/oidc-exp/token /tmp/oidc-exp/token.first
-      - token-file-config
-      - long-apply
-
-  # Control: the token is minted once, at the start of the job.
-  token-file-once:
-    executor: terraform
-    steps:
-      - checkout
-      - run:
-          name: Mint the token once
-          command: |
-            mkdir -p /tmp/oidc-exp
-            circleci run oidc get --v3 --claims '{"aud":"sts.amazonaws.com"}' > /tmp/oidc-exp/token
             cp /tmp/oidc-exp/token /tmp/oidc-exp/token.first
       - token-file-config
       - long-apply
@@ -97,6 +85,4 @@ workflows:
       - credential-process:
           context: functions-prerelease
       - token-file-refresher:
-          context: functions-prerelease
-      - token-file-once:
           context: functions-prerelease
