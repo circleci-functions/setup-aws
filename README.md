@@ -195,6 +195,38 @@ setup-aws doesn't create the source profile. It must already hold
 credentials, for example from an earlier setup-aws step that configured static
 keys.
 
+## Outputs
+
+Give the step an `id` and later steps in the job can read these with
+`${{ steps.<id>.outputs.<name> }}`. Unlike `$BASH_ENV`, outputs reach any
+step, including other functions' `with:` values. The three credential outputs
+are secret, so they are masked in the job's logs.
+
+| Output | Type | Set when | Holds |
+|--------|------|----------|-------|
+| `access-key-id` | string, secret | `--role-arn` is assumed via OIDC | Access key ID of the assumed-role credentials |
+| `secret-access-key` | string, secret | `--role-arn` is assumed via OIDC | Secret access key of the assumed-role credentials |
+| `session-token` | string, secret | `--role-arn` is assumed via OIDC | Session token of the assumed-role credentials |
+| `expiration` | string | `--role-arn` is assumed via OIDC | When those credentials stop working, as an RFC 3339 UTC timestamp |
+| `account-id` | string | `--role-arn` is given | The AWS account ID in the role ARN |
+| `region` | string | `--configure-credentials` is set and a region is configured | The AWS region |
+| `version` | string | `--install` is on | Version of the AWS CLI installed or found |
+
+The credential outputs are set whether or not `--set-aws-env-vars` is on, and
+not with `--refresh-credentials` or `--source-profile`, where setup-aws doesn't
+hold one set of credentials for the job.
+
+```yaml
+      - setup-aws:
+          id: aws
+          with:
+            configure-credentials: true
+            role-arn: arn:aws:iam::123456789012:role/Deploy
+            region: us-east-1
+            set-aws-env-vars: false
+      - run: ./deploy.sh --account ${{ steps.aws.outputs.account-id }}
+```
+
 ## Flags
 
 | Flag | Default | Description |

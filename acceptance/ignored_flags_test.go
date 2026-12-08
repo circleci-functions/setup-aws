@@ -75,7 +75,7 @@ func TestCLI_SourceProfile_WritesRegion(t *testing.T) {
 
 	got, err := os.ReadFile(record)
 	assert.NilError(t, err)
-	assert.Equal(t, string(got), "--version\n"+
+	assert.Equal(t, string(got), "--version\n--version\n"+
 		"configure set profile.deploy.role_arn arn:aws:iam::123456789012:role/Deploy\n"+
 		"configure set profile.deploy.source_profile default\n"+
 		"configure set region eu-west-1 --profile deploy\n")
