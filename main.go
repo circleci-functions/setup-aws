@@ -135,7 +135,6 @@ func (c *cli) Run(ctx context.Context, client *sdk.Client) error {
 		if err := c.install(ctx); err != nil {
 			return err
 		}
-		res.Version, _ = awsinstall.InstalledVersion(ctx)
 	}
 
 	if c.ConfigureCredentials {
@@ -153,6 +152,7 @@ func (c *cli) Run(ctx context.Context, client *sdk.Client) error {
 			res.Credentials = creds
 		}
 	}
+	res.Version, _ = awsinstall.InstalledVersion(ctx)
 	return setOutputs(ctx, client, res)
 }
 

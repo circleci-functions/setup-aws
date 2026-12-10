@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io/fs"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"testing"
 
 	"gotest.tools/v3/assert"
+
+	"github.com/circleci-functions/toolkit/sdk/sdktest"
 
 	"github.com/circleci-functions/setup-aws/awsoidc"
 )
@@ -100,4 +103,48 @@ func TestExportCredsToEnv_BashEnvUnset(t *testing.T) {
 	t.Setenv("BASH_ENV", "")
 	err := exportCredsToEnv(awsoidc.Credentials{AccessKeyID: "a", SecretAccessKey: "b", SessionToken: "c"})
 	assert.Error(t, err, "BASH_ENV must be set to export the assumed-role credentials (pass --set-aws-env-vars=false to skip)")
+}
+
+func writeFakeAWS(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	script := "#!/bin/sh\necho 'aws-cli/2.34.60 Python/3.13.0 Linux/6.1 exe/x86_64 prompt/off'\n"
+	assert.NilError(t, os.WriteFile(filepath.Join(dir, "aws"), []byte(script), 0o755)) //nolint:gosec
+	t.Setenv("PATH", dir)
+}
+
+func TestRun_SetsVersionWithoutInstall(t *testing.T) {
+	writeFakeAWS(t)
+	srv := sdktest.NewServer(t)
+
+	err := (&cli{Install: false}).Run(context.Background(), srv.Client())
+
+	assert.NilError(t, err)
+	assert.DeepEqual(t, srv.Outputs(), map[string]any{"version": "2.34.60"})
+}
+
+func TestRun_LeavesVersionUnsetWithoutAWS(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	srv := sdktest.NewServer(t)
+
+	err := (&cli{Install: false}).Run(context.Background(), srv.Client())
+
+	assert.NilError(t, err)
+	assert.DeepEqual(t, srv.Outputs(), map[string]any{})
+}
+
+func TestRun_SetsRegionWithNothingWrittenToConfig(t *testing.T) {
+	writeFakeAWS(t)
+	srv := sdktest.NewServer(t)
+	c := &cli{
+		Install:              false,
+		ConfigureCredentials: true,
+		AWSAccessKeyID:       "AKIA",
+		AWSSecretAccessKey:   "secret",
+		Region:               "eu-west-2",
+	}
+
+	assert.NilError(t, c.Run(context.Background(), srv.Client()))
+
+	assert.DeepEqual(t, srv.Outputs(), map[string]any{"version": "2.34.60", "region": "eu-west-2"})
 }

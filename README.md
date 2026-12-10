@@ -209,8 +209,8 @@ are secret, so they are masked in the job's logs.
 | `session-token` | string, secret | `--role-arn` is assumed via OIDC | Session token of the assumed-role credentials |
 | `expiration` | string | `--role-arn` is assumed via OIDC | When those credentials stop working, as an RFC 3339 UTC timestamp |
 | `account-id` | string | `--role-arn` is given | The AWS account ID in the role ARN |
-| `region` | string | `--configure-credentials` is set and a region is configured | The AWS region |
-| `version` | string | `--install` is on | Version of the AWS CLI installed or found |
+| `region` | string | `--configure-credentials` or `--refresh-credentials` is set and the region isn't empty | The value of `--region`, or `$AWS_DEFAULT_REGION` when `--region` isn't passed. It is set even when `--configure-default-region` and `--configure-profile-region` are both off and nothing is written to the AWS config |
+| `version` | string | an `aws` is on `PATH` after the step runs | Version of the AWS CLI, whether the step installed it (`--install`) or it was already there. Not set when there is no `aws` |
 
 The credential outputs are set whether or not `--set-aws-env-vars` is on, and
 not with `--refresh-credentials` or `--source-profile`, where setup-aws doesn't

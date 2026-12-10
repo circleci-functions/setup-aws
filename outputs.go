@@ -22,8 +22,8 @@ var outputs = []functionyaml.Output{
 	{Name: "session-token", Type: "string", Secret: true, Description: "Session token of the credentials from assuming --role-arn via OIDC. Not set with --refresh-credentials or --source-profile."},
 	{Name: "expiration", Type: "string", Description: "When the assumed-role credentials stop working, as an RFC 3339 UTC timestamp. Not set with --refresh-credentials or --source-profile."},
 	{Name: "account-id", Type: "string", Description: "AWS account ID from --role-arn, when one is given."},
-	{Name: "region", Type: "string", Description: "The AWS region, when --configure-credentials is set and a region is configured."},
-	{Name: "version", Type: "string", Description: "Version of the AWS CLI installed or found, when --install is on."},
+	{Name: "region", Type: "string", Description: "The AWS region: --region, or $AWS_DEFAULT_REGION when --region isn't passed. Set whenever --configure-credentials or --refresh-credentials is on and that value isn't empty, whether or not --configure-default-region or --configure-profile-region wrote it to the AWS config."},
+	{Name: "version", Type: "string", Description: "Version of the AWS CLI on PATH once the step has run, whether setup-aws installed it or it was already there. Not set when there is no aws on PATH."},
 }
 
 // result is what a run has to report to later steps.
