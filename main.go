@@ -126,23 +126,34 @@ func (c *cli) validateStaticKeys() error {
 	return fmt.Errorf("--configure-credentials needs an access key when --role-arn isn't set: %s", strings.Join(missing, "; "))
 }
 
-func (c *cli) Run(ctx context.Context) error {
+func (c *cli) Run(ctx context.Context, client *sdk.Client) error {
 	if c.PrintCredentials {
 		return c.printCredentials(ctx, os.Stdout)
 	}
+	var res result
 	if c.Install {
 		if err := c.install(ctx); err != nil {
 			return err
 		}
 	}
 
-	if !c.ConfigureCredentials {
-		return nil
+	if c.ConfigureCredentials {
+		res.Region = c.Region
+		res.AccountID = accountID(c.RoleARN)
+		if c.RefreshCredentials {
+			if err := c.setupRefreshingCredentials(ctx); err != nil {
+				return err
+			}
+		} else {
+			creds, err := c.configureCredentials(ctx)
+			if err != nil {
+				return err
+			}
+			res.Credentials = creds
+		}
 	}
-	if c.RefreshCredentials {
-		return c.setupRefreshingCredentials(ctx)
-	}
-	return c.configureCredentials(ctx)
+	res.Version, _ = awsinstall.InstalledVersion(ctx)
+	return setOutputs(ctx, client, res)
 }
 
 // install installs the AWS CLI and turns its pager off for later steps.
@@ -166,15 +177,17 @@ func (c *cli) install(ctx context.Context) error {
 	return nil
 }
 
-func (c *cli) configureCredentials(ctx context.Context) error {
+// configureCredentials configures the profile. It returns the assumed-role
+// credentials when it assumed a role via OIDC, and nil otherwise.
+func (c *cli) configureCredentials(ctx context.Context) (*awsoidc.Credentials, error) {
 	// Profile-based role assumption: write role_arn/source_profile to the named
 	// profile so the AWS CLI assumes the role itself, rather than assuming it
 	// here via OIDC.
 	if c.SourceProfile != "" {
 		if err := awsconfigure.ConfigureRoleARN(ctx, c.ProfileName, c.RoleARN, c.SourceProfile); err != nil {
-			return err
+			return nil, err
 		}
-		return awsconfigure.ConfigureRegion(ctx, c.ProfileName, c.Region, c.ConfigureDefaultRegion, c.ConfigureProfileRegion)
+		return nil, awsconfigure.ConfigureRegion(ctx, c.ProfileName, c.Region, c.ConfigureDefaultRegion, c.ConfigureProfileRegion)
 	}
 
 	// Resolve the credentials to use for configuration. Static key/secret are
@@ -182,23 +195,25 @@ func (c *cli) configureCredentials(ctx context.Context) error {
 	accessKeyID := c.AWSAccessKeyID
 	secretAccessKey := c.AWSSecretAccessKey
 	var sessionToken string
+	var assumed *awsoidc.Credentials
 
 	if c.RoleARN != "" {
 		creds, err := c.assumeRole(ctx)
 		if err != nil {
-			return err
+			return nil, err
 		}
+		assumed = &creds
 		accessKeyID = creds.AccessKeyID
 		secretAccessKey = creds.SecretAccessKey
 		sessionToken = creds.SessionToken
 		if c.SetAWSEnvVars {
 			if err := exportCredsToEnv(creds); err != nil {
-				return fmt.Errorf("export credentials to BASH_ENV: %w", err)
+				return nil, fmt.Errorf("export credentials to BASH_ENV: %w", err)
 			}
 		}
 	}
 
-	return awsconfigure.Configure(ctx, awsconfigure.Options{
+	err := awsconfigure.Configure(ctx, awsconfigure.Options{
 		Profile:                c.ProfileName,
 		AccessKeyID:            accessKeyID,
 		SecretAccessKey:        secretAccessKey,
@@ -207,6 +222,10 @@ func (c *cli) configureCredentials(ctx context.Context) error {
 		ConfigureDefaultRegion: c.ConfigureDefaultRegion,
 		ConfigureProfileRegion: c.ConfigureProfileRegion,
 	})
+	if err != nil {
+		return nil, err
+	}
+	return assumed, nil
 }
 
 func (c *cli) assumeRole(ctx context.Context) (awsoidc.Credentials, error) {
@@ -331,15 +350,16 @@ func main() {
 	sdk.Run(run)
 }
 
-func run(ctx context.Context, _ *sdk.Client) error {
+func run(ctx context.Context, client *sdk.Client) error {
 	var flags cli
 	kCtx := kong.Parse(&flags,
 		kong.Name("setup-aws"),
 		kong.Description("Install the AWS CLI v2 and optionally configure AWS credentials. Use this function instead of the circleci/aws-cli orb."),
 		kong.UsageOnError(),
-		functionyaml.Embed(),
+		functionyaml.Embed(outputs...),
 	)
 	kCtx.BindTo(ctx, (*context.Context)(nil))
+	kCtx.Bind(client)
 	return kCtx.Run()
 }
 

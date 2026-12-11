@@ -78,7 +78,8 @@ func TestCLI_SourceProfile_WritesRegion(t *testing.T) {
 	assert.Equal(t, string(got), "--version\n"+
 		"configure set profile.deploy.role_arn arn:aws:iam::123456789012:role/Deploy\n"+
 		"configure set profile.deploy.source_profile default\n"+
-		"configure set region eu-west-1 --profile deploy\n")
+		"configure set region eu-west-1 --profile deploy\n"+
+		"--version\n")
 }
 
 // writeRecordingAWS writes a stub aws script that reports the given version

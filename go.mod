@@ -8,7 +8,7 @@ require (
 	github.com/aws/aws-sdk-go-v2 v1.42.0
 	github.com/aws/aws-sdk-go-v2/config v1.32.25
 	github.com/aws/aws-sdk-go-v2/service/sts v1.43.3
-	github.com/circleci-functions/toolkit v0.5.0
+	github.com/circleci-functions/toolkit v0.7.0
 	gotest.tools/v3 v3.5.2
 )
 

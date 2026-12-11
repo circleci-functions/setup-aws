@@ -83,6 +83,16 @@ func IsInstalled(version string) bool {
 	return installed == version
 }
 
+// InstalledVersion returns the version of the aws on PATH, as reported by
+// `aws --version`.
+func InstalledVersion(ctx context.Context) (string, bool) {
+	out, err := exec.CommandContext(ctx, "aws", "--version").Output() //nolint:gosec
+	if err != nil {
+		return "", false
+	}
+	return installedVersion(string(out))
+}
+
 // installedVersion returns the version in the "aws-cli/X.Y.Z" token of
 // `aws --version` output, which also names the Python, OS and botocore versions.
 func installedVersion(out string) (string, bool) {
