@@ -141,18 +141,39 @@ func AssumeRole(ctx context.Context, opts AssumeRoleOptions) (Credentials, error
 		})
 		return assumeRole(ctx, client, opts)
 	}
-	cfg, err := awsconfig.LoadDefaultConfig(ctx,
-		awsconfig.WithRegion(opts.Region),
-		awsconfig.WithCredentialsProvider(aws.AnonymousCredentials{}),
-	)
+	cfg, err := loadConfig(ctx, opts.Region)
 	if err != nil {
-		return Credentials{}, fmt.Errorf("load AWS config: %w", err)
+		return Credentials{}, err
 	}
 	return assumeRole(ctx, sts.NewFromConfig(cfg, func(o *sts.Options) {
 		if opts.Endpoint != "" {
 			o.BaseEndpoint = &opts.Endpoint
 		}
 	}), opts)
+}
+
+// Region returns the region AssumeRole calls STS in when it reads the shared
+// config: region if set, or else the one the AWS SDK resolves from
+// $AWS_REGION, $AWS_DEFAULT_REGION or the shared config. It's empty when none
+// is set, so callers can fail with a clear message rather than the SDK's
+// endpoint resolution error.
+func Region(ctx context.Context, region string) (string, error) {
+	cfg, err := loadConfig(ctx, region)
+	if err != nil {
+		return "", err
+	}
+	return cfg.Region, nil
+}
+
+func loadConfig(ctx context.Context, region string) (aws.Config, error) {
+	cfg, err := awsconfig.LoadDefaultConfig(ctx,
+		awsconfig.WithRegion(region),
+		awsconfig.WithCredentialsProvider(aws.AnonymousCredentials{}),
+	)
+	if err != nil {
+		return aws.Config{}, fmt.Errorf("load AWS config: %w", err)
+	}
+	return cfg, nil
 }
 
 func assumeRole(ctx context.Context, client stsClient, opts AssumeRoleOptions) (Credentials, error) {

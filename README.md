@@ -118,6 +118,10 @@ token with the `circleci` CLI, which every job has, and uses
 
 `--role-session-name` defaults to `$CIRCLE_JOB`.
 
+STS needs a region. setup-aws takes it from `--region`, `$AWS_REGION`,
+`$AWS_DEFAULT_REGION` or the shared AWS config, and fails before installing
+anything or minting a token when none of them sets one.
+
 To mint a V3 token, whose `sub` claim names the checkout and config sources,
 pass `--oidc-token-version=v3`. `--audience` sets the token's `aud` claim
 (default `$CIRCLE_ORGANIZATION_ID`); AWS recommends `sts.amazonaws.com`. The
