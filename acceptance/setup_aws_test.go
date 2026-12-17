@@ -97,6 +97,17 @@ func TestCLI_InvalidFlagsFailBeforeInstall(t *testing.T) {
 	}
 }
 
+// TestCLI_UnknownFlagPrintsUsage verifies that a flag setup-aws doesn't know
+// prints the usage text, unlike errors once the flags are parsed.
+func TestCLI_UnknownFlagPrintsUsage(t *testing.T) {
+	_, run := sandbox(t)
+
+	out, err := run(t, nil, "--no-such-flag")
+	assert.Assert(t, err != nil, "expected an error, got: %s", out)
+	assert.Assert(t, strings.Contains(out, "Usage: setup-aws [flags]"), "got: %s", out)
+	assert.Assert(t, strings.Contains(out, "setup-aws: error: unknown flag --no-such-flag"), "got: %s", out)
+}
+
 // writeStubAWS writes a stub aws script that reports the given version and
 // returns the directory containing it.
 func writeStubAWS(t *testing.T, version string) string {

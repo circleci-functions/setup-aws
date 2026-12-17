@@ -130,6 +130,9 @@ func (c *cli) Run(ctx context.Context, client *sdk.Client) error {
 	if c.PrintCredentials {
 		return c.printCredentials(ctx, os.Stdout)
 	}
+	if err := c.checkRegion(ctx); err != nil {
+		return err
+	}
 	var res result
 	if c.Install {
 		if err := c.install(ctx); err != nil {
@@ -154,6 +157,25 @@ func (c *cli) Run(ctx context.Context, client *sdk.Client) error {
 	}
 	res.Version, _ = awsinstall.InstalledVersion(ctx)
 	return setOutputs(ctx, client, res)
+}
+
+// checkRegion fails when a role is to be assumed via OIDC and no region
+// resolves, before anything is installed or a token minted, since STS can't
+// be called without one. It's checked here rather than in Validate because
+// the region can come from the shared config, and so that the error isn't
+// buried under the usage text Kong prints for flag errors.
+func (c *cli) checkRegion(ctx context.Context) error {
+	if !c.ConfigureCredentials || c.RoleARN == "" || c.SourceProfile != "" || c.RefreshCredentials {
+		return nil
+	}
+	region, err := awsoidc.Region(ctx, c.Region)
+	if err != nil {
+		return err
+	}
+	if region == "" {
+		return fmt.Errorf("--role-arn needs a region to call STS, and none is set: pass --region, or set $AWS_REGION or $AWS_DEFAULT_REGION")
+	}
+	return nil
 }
 
 // install installs the AWS CLI and turns its pager off for later steps.
